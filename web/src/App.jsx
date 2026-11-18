@@ -2,9 +2,8 @@ import { useEffect, useRef, useState } from "react";
 
 const API = import.meta.env.VITE_API_URL || "";
 const WORLD_CLOCK = "https://worldclock.pro/mcp";
-const CLOCK_PROXY = import.meta.env.VITE_CLOCK_PROXY || "";
+const SOURCE = API ? "on World Clock Pro" : "in this browser’s time zone data";
 const SAMPLE_WINDOW = { start: "04:00", end: "00:00" };
-const CORS_ERROR = "Access to fetch at 'https://worldclock.pro/mcp' from origin 'https://skohltfarber.github.io' has been blocked by CORS policy: No 'Access-Control-Allow-Origin' header is present on the requested resource.";
 
 const PLACES = [
   { city: "London", timezone: "Europe/London" },
@@ -67,11 +66,67 @@ function decisionLine({ city, time12, abbreviation, isDST, gmt, open, lockedUnti
   return `${when}. Do not execute the service call. Locked out until ${lockedUntil} local.`;
 }
 
-function placesByZone(payload, timezones) {
-  const places = JSON.parse(payload.result.content[0].text);
+function zoneParts(timezone, date) {
+  const parts = new Intl.DateTimeFormat("en-US", {
+    timeZone: timezone,
+    hourCycle: "h23",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+  }).formatToParts(date);
+  return Object.fromEntries(parts.map((part) => [part.type, part.value]));
+}
+
+function offsetMinutes(timezone, date) {
+  const p = zoneParts(timezone, date);
+  const wall = Date.UTC(Number(p.year), Number(p.month) - 1, Number(p.day), Number(p.hour), Number(p.minute), Number(p.second));
+  return Math.round((wall - date.getTime()) / 60000);
+}
+
+function zoneLabel(timezone, date, style) {
+  return new Intl.DateTimeFormat("en-US", { timeZone: timezone, timeZoneName: style })
+    .formatToParts(date)
+    .find((part) => part.type === "timeZoneName").value;
+}
+
+// worldclock.pro sends no Access-Control-Allow-Origin, so the static page answers
+// get_current_time from the browser's IANA data with the fields World Clock Pro returns.
+function getCurrentTime({ locations }) {
+  const now = new Date();
+  return locations.map(({ timezone }) => {
+    const p = zoneParts(timezone, now);
+    const offset = offsetMinutes(timezone, now);
+    const year = Number(p.year);
+    const standard = Math.min(
+      offsetMinutes(timezone, new Date(Date.UTC(year, 0, 1))),
+      offsetMinutes(timezone, new Date(Date.UTC(year, 6, 1))),
+    );
+    const span = Math.abs(offset);
+    const sign = offset < 0 ? "-" : "+";
+    const hour = Number(p.hour);
+    const date = `${p.year}-${p.month}-${p.day}`;
+    const time = `${p.hour}:${p.minute}:${p.second}`;
+    return {
+      timezone,
+      iso: `${date}T${time}${sign}${String(Math.floor(span / 60)).padStart(2, "0")}:${String(span % 60).padStart(2, "0")}`,
+      date,
+      time,
+      time12: `${hour % 12 || 12}:${p.minute} ${hour >= 12 ? "PM" : "AM"}`,
+      utcOffsetMinutes: offset,
+      abbreviation: zoneLabel(timezone, now, "short"),
+      zoneName: zoneLabel(timezone, now, "long"),
+      isDST: offset > standard,
+    };
+  });
+}
+
+function placesByZone(places, timezones) {
   const byZone = new Map(places.map((place) => [place.timezone, place]));
   const missing = timezones.filter((timezone) => !byZone.has(timezone));
-  if (missing.length) throw new Error(`World Clock Pro did not return ${missing.join(", ")}.`);
+  if (missing.length) throw new Error(`get_current_time did not return ${missing.join(", ")}.`);
   return byZone;
 }
 
@@ -91,26 +146,9 @@ async function postJson(url, body) {
 
 async function readZones(timezones) {
   const locations = timezones.map((timezone) => ({ timezone }));
-  if (API) {
-    const payload = await postJson(`${API}/tools/get_current_time`, { locations });
-    return placesByZone(payload, timezones);
-  }
-  const request = {
-    jsonrpc: "2.0",
-    id: 1,
-    method: "tools/call",
-    params: { name: "get_current_time", arguments: { locations } },
-  };
-  try {
-    return placesByZone(await postJson(WORLD_CLOCK, request), timezones);
-  } catch (caught) {
-    if (!CLOCK_PROXY) throw new Error(CORS_ERROR);
-    try {
-      return placesByZone(await postJson(CLOCK_PROXY, request), timezones);
-    } catch {
-      throw new Error(`${CORS_ERROR} (${caught.message})`);
-    }
-  }
+  if (!API) return placesByZone(getCurrentTime({ locations }), timezones);
+  const payload = await postJson(`${API}/tools/get_current_time`, { locations });
+  return placesByZone(JSON.parse(payload.result.content[0].text), timezones);
 }
 
 function describe(city, place, settings) {
@@ -173,7 +211,7 @@ export default function App() {
     showToast({
       tone: "pending",
       title: "Testing local time",
-      message: `Looking up ${entry.city} on World Clock Pro.`,
+      message: `Looking up ${entry.city} ${SOURCE}.`,
     });
     try {
       const { settings: nextSettings, lines } = await checkZones([entry]);
@@ -197,7 +235,7 @@ export default function App() {
     showToast({
       tone: "pending",
       title: "Testing local time",
-      message: "Looking up every city on World Clock Pro.",
+      message: `Looking up every city ${SOURCE}.`,
     });
     try {
       const { settings: nextSettings, lines } = await checkZones(PLACES);
@@ -252,11 +290,17 @@ export default function App() {
         <p className="lede">
           Pick a city and see whether a backend service call is allowed right now. The decision uses that city’s local time. Servers that calculate from GMT can read the same instant in the log line.
         </p>
-        <p>
-          Each check is one World Clock Pro lookup at{" "}
-          <a href={WORLD_CLOCK}>{WORLD_CLOCK}</a>
-          {" "}for the city’s IANA zone. City names are not searched. This page does not call localhost.
-        </p>
+        {API ? (
+          <p>
+            Each check is one get_current_time call to World Clock Pro at{" "}
+            <a href={WORLD_CLOCK}>{WORLD_CLOCK}</a>
+            {" "}for the city’s IANA zone, forwarded by the API at {API}. City names are not searched.
+          </p>
+        ) : (
+          <p>
+            Each check is one get_current_time call for the city’s IANA zone, answered in this browser with the same fields World Clock Pro returns. City names are not searched. This page does not call World Clock Pro or localhost.
+          </p>
+        )}
       </header>
 
       <section>

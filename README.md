@@ -50,11 +50,19 @@ From the parent directory, `cd time_mcp_test`. Create a GitHub repository and pu
 
 The site is the Vite app in `web/` plus the API.
 
-The published page is the Vite build in `docs/`, with base `/time_mcp_test/`. Pages does not run the API. The lockout check needs a published API.
+The published page is the Vite build at the repository root and in `docs/`, with base `/time_mcp_test/`. Pages does not run the API, and https://worldclock.pro/mcp sends no `Access-Control-Allow-Origin`, so the browser cannot call it from https://skohltfarber.github.io.
 
 Settings → Pages → Deploy from a branch → main → /docs → Save, then the site is https://skohltfarber.github.io/time_mcp_test/.
 
-The static build does not call `http://localhost:5080` unless `VITE_API_URL` is set when the site is built. Local `npm run dev` still uses `http://localhost:5080` from `web/.env.development`. Set `VITE_API_URL` to the published API and rebuild `docs/` before the public page can run the check.
+Without `VITE_API_URL` at build time, each check is one `get_current_time` answered in the browser from the city’s IANA zone. It returns the same local time, abbreviation, zone name, daylight saving flag, and offset as World Clock Pro. Local `npm run dev` still uses `http://localhost:5080` from `web/.env.development`, which forwards to World Clock Pro.
+
+To rebuild the published page, from `web/`:
+
+```bash
+VITE_BASE=/time_mcp_test/ npm run build
+```
+
+Then copy `web/dist/index.html` and `web/dist/assets/` to the repository root and to `docs/`.
 
 To publish the API as well, add a workflow that builds the images in `docker/api.Dockerfile` and `docker/web.Dockerfile`, pushes them to GitHub Container Registry, and runs them on a host you control.
 
